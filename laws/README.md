@@ -7,6 +7,8 @@
 [legalize-kr/legalize-pipeline]: https://github.com/legalize-kr/legalize-pipeline
 [여기]: https://github.com/legalize-kr/legalize-kr/discussions/8
 
+법령 `HEAD`에는 각 법령의 공포순 최신 판본이 있습니다. 시행 전 개정도 이력에 포함되며 각 판본의 시행 예정일은 Markdown의 YAML `시행일자`에서 확인할 수 있습니다.
+
 ## 사용법
 ```bash
 legalize-kr-compiler <input_cache_dir> [-o <output_git_dir>] [--validate] [--manifest <path>]
