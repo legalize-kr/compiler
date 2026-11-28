@@ -183,15 +183,18 @@ fn current_snapshot_preserves_future_history_and_matches_python_import() {
         .unwrap();
         let bare = temp.path().join(format!("{stage}.git"));
         let clone = temp.path().join(format!("{stage}-clone"));
+        let build = Command::new(env!("CARGO_BIN_EXE_admrule-kr-compiler"))
+            .arg(&cache)
+            .arg("-o")
+            .arg(&bare)
+            .output()
+            .unwrap();
         assert!(
-            Command::new(env!("CARGO_BIN_EXE_admrule-kr-compiler"))
-                .arg(&cache)
-                .arg("-o")
-                .arg(&bare)
-                .status()
-                .unwrap()
-                .success()
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
         );
+        assert!(String::from_utf8_lossy(&build.stderr).contains("committed 3 admrule revisions"));
         assert!(
             Command::new("git")
                 .arg("clone")

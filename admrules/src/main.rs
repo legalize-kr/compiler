@@ -291,7 +291,7 @@ fn compile_bare_repo_with_manifest(
             },
         )?;
     }
-    eprintln!("committed {} admrule revisions", entries.len());
+    eprintln!("committed {projection_start} admrule revisions");
     Ok(())
 }
 
