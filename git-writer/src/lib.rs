@@ -563,6 +563,38 @@ impl BareRepoWriter {
         )
     }
 
+    /// Commits a complete generated tree adjustment as one Git commit.
+    pub fn commit_bot_tree_changes(
+        &mut self,
+        files: &[(RepoPathBuf, &[u8])],
+        stale_paths: &[RepoPathBuf],
+        message: &str,
+        time: GitTimestampKst,
+    ) -> Result<()> {
+        for path in stale_paths {
+            self.root.remove_file(&validate_path(path.as_str())?)?;
+        }
+        for (path, content) in files {
+            let components = validate_path(path.as_str())?;
+            self.root.ensure_can_insert_file(&components)?;
+            let (sha, compressed) = precompute_blob(content);
+            self.writer.write_precompressed_object(
+                PackObjectKind::Blob,
+                content.len(),
+                sha,
+                &compressed,
+            )?;
+            self.root.insert_file(&components, sha)?;
+        }
+        let bot = GitPerson {
+            name: "legalize-kr-bot",
+            email: "bot@legalize.kr",
+        };
+        let root_sha = self.root.materialize(&mut self.writer)?;
+        self.parent_commit = Some(self.write_commit(root_sha, message, bot, bot, time)?);
+        Ok(())
+    }
+
     /// Alias for law-like generated entries.
     pub fn commit_law(
         &mut self,

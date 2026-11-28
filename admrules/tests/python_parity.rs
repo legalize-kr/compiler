@@ -239,8 +239,13 @@ fn current_snapshot_preserves_future_history_and_matches_python_import() {
             .unwrap();
         let history = String::from_utf8(history.stdout).unwrap();
         assert!(history.contains("행정규칙일련번호: 123"));
-        assert!(history.contains("행정규칙일련번호: 124"));
+        assert_eq!(history.matches("행정규칙일련번호: 124\n").count(), 1);
         assert!(history.contains("행정규칙일련번호: 125"));
+        assert_eq!(
+            history.matches("build(admrules): 현행 트리 생성").count(),
+            1
+        );
+        assert!(!history.contains("현행 스냅샷:") && !history.contains("현행 스냅샷 제외:"));
     }
 }
 
@@ -532,6 +537,15 @@ fn attachment_only_source_preserves_links_and_satisfies_body_requirement() {
 
 #[test]
 fn duplicate_current_source_preserves_history_and_matches_python() {
+    assert_current_source_parity("duplicate");
+}
+
+#[test]
+fn stale_current_source_preserves_history_and_matches_python() {
+    assert_current_source_parity("older");
+}
+
+fn assert_current_source_parity(scenario: &str) {
     let pipeline = pipeline_dir().expect("Python pipeline required for snapshot parity");
     let source = pipeline.join("tests/fixtures/admrule_duplicate_current_2088530");
     let temp = tempfile::tempdir().unwrap();
@@ -551,14 +565,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from admrules import api_client, snapshot
 from admrules.import_admrules import import_from_cache
-source, output = map(Path, sys.argv[1:])
+source, output = map(Path, sys.argv[1:3])
+scenario = sys.argv[3]
 def request(url, params):
     name = 'search.xml' if url.endswith('/lawSearch.do') else params['ID'] + '.xml'
     return SimpleNamespace(content=(source / name).read_bytes())
 api_client._request = request
 rows = api_client.search_admrules()['admrules']
-selection = snapshot.write_current_snapshot(rows, history_entries=rows)
+current = rows if scenario == 'duplicate' else [
+    row for row in rows if row['행정규칙일련번호'] == '2100000241092'
+]
+selection = snapshot.write_current_snapshot(current, history_entries=rows)
 assert selection['rules'] == {'2088530': '2100000286966'}
+reason = 'duplicate_current_list_identity' if scenario == 'duplicate' else 'older_current_list_revision'
+assert [conflict['reason'] for conflict in selection['conflicts']] == [reason]
 assert import_from_cache(output)['errors'] == 0
 snapshot.reconcile_current_snapshot(output)
 "#;
@@ -566,6 +586,7 @@ snapshot.reconcile_current_snapshot(output)
         .args(["-c", script])
         .arg(&source)
         .arg(&python_out)
+        .arg(scenario)
         .env("PYTHONPATH", &pipeline)
         .env("LEGALIZE_ADMRULE_CACHE_DIR", &cache)
         .output()
