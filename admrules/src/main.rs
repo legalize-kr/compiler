@@ -765,11 +765,18 @@ fn first<'a>(fields: &'a BTreeMap<String, Vec<String>>, keys: &[&str]) -> Option
 
 /// Collect body-like fields.
 fn collect_body(fields: &BTreeMap<String, Vec<String>>, keys: &[&str]) -> String {
+    static ATTACHMENT_NOTICE: OnceLock<regex::Regex> = OnceLock::new();
     let mut parts = Vec::new();
     for key in keys {
         if let Some(values) = fields.get(*key) {
             parts.extend(values.iter().map(|v| nfc(v)));
         }
+    }
+    if parts.len() == 1 && ATTACHMENT_NOTICE.get_or_init(|| {
+        regex::Regex::new(r#"^[^\n]+ 자세한 내용은 상단 메뉴 (?:["‘]첨부파일["’]|" ?<img id="\d+">\s*(?:</img>)+")(?: ?버튼)?을 이용하십시오\.$"#)
+            .expect("valid attachment notice pattern")
+    }).is_match(&parts[0]) {
+        return String::new();
     }
     parts.join("\n\n")
 }

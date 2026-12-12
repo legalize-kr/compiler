@@ -526,11 +526,22 @@ fn selected_body_loss_is_rejected_by_both_compilers() {
 
 #[test]
 fn attachment_only_source_preserves_links_and_satisfies_body_requirement() {
+    check_attachment_only("");
+    check_attachment_only(
+        r#"<조문내용><![CDATA[「공공데이터 관리지침」의 자세한 내용은 상단 메뉴 "<img id="40425753">
+</img>"버튼을 이용하십시오.]]></조문내용>"#,
+    );
+    check_attachment_only(
+        "<조문내용>관리지침 자세한 내용은 상단 메뉴 ‘첨부파일’을 이용하십시오.</조문내용>",
+    );
+}
+
+fn check_attachment_only(body: &str) {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     fs::create_dir(&cache).unwrap();
     let xml = SAMPLE_XML
-        .replace("<조문내용>제1조 목적</조문내용>", "")
+        .replace("<조문내용>제1조 목적</조문내용>", body)
         .replace(
             "</AdmRulService>",
             r#"<첨부파일>
