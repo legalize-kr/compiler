@@ -172,6 +172,14 @@ fn current_snapshot_preserves_future_history_and_matches_python_import() {
         .replace("</AdmRulService>", "<현행여부>Y</현행여부></AdmRulService>");
     fs::write(cache.join("retired/125.xml"), &withdrawn).unwrap();
     for (stage, serial) in [("before", "123"), ("after", "124")] {
+        if stage == "after" {
+            // One serial gets corrected in place after it was already issued.
+            fs::write(
+                cache.join("124.xml"),
+                future.replace("제1조 목적", "제1조 정정"),
+            )
+            .unwrap();
+        }
         fs::write(
             cache.join("current_snapshot.json"),
             serde_json::json!({
@@ -250,6 +258,36 @@ fn current_snapshot_preserves_future_history_and_matches_python_import() {
         );
         assert!(!history.contains("현행 스냅샷:") && !history.contains("현행 스냅샷 제외:"));
     }
+
+    // Replaying the published Rust history must give the new Rust current
+    // tree without changing the already published bytes of revision 124.
+    let check = Command::new(std::env::var("PYTHON").unwrap_or_else(|_| "python".into()))
+        .args([
+            "-c",
+            r#"
+import sys
+from pathlib import Path
+from admrules.weekend import build_candidate, git
+
+root = Path(sys.argv[1])
+before, after, candidate = (root / name for name in ("before-clone", "after-clone", "candidate"))
+report = build_candidate(before, candidate)
+assert report["revisions"] == 3 and not report["new_serials"]
+assert git(candidate, "rev-parse", "HEAD^{tree}") == git(after, "rev-parse", "HEAD^{tree}")
+assert git(candidate, "rev-parse", "HEAD~1") == git(before, "rev-parse", "HEAD~1")
+assert git(candidate, "rev-parse", "HEAD~1") != git(after, "rev-parse", "HEAD~1")
+"#,
+        ])
+        .arg(temp.path())
+        .env("PYTHONPATH", &pipeline)
+        .env("LEGALIZE_ADMRULE_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[test]

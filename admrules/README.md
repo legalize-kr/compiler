@@ -36,6 +36,14 @@ admrule-kr-compiler ../.cache/admrule -o ./another.git
 admrule-kr-compiler ../.cache/admrule --tree -o ./admrule-tree
 ```
 
+## 발행 이력이 있는 저장소의 주말 재빌드
+
+기존 발령과 일련번호가 같은 XML이 정정되면 새 캐시만으로 만든 이력에서 발령 당시의 본문이 달라질 수 있습니다.
+운영 저장소의 주말 후보는 `legalize-pipeline`의 `admrules.update --commit --review-dir` 경로에서 만듭니다.
+이 경로는 컴파일러가 만든 기존 저장소의 발령별 본문, 메시지와 시각을 유지하고, 새 발령을 발령일순으로 삽입합니다.
+현행 선택은 마지막 트리에 한 번 반영합니다. 동등성 테스트에서 이 트리를 최신 XML로 빌드한 Rust 결과와 대조합니다.
+후보는 자동 발행하지 않습니다.
+
 ## 동작 방식
 
 2-pass로 동작합니다.
