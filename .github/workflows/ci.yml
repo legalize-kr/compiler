@@ -19,7 +19,7 @@ jobs:
           # Pinned to a reviewed legalize-pipeline commit so this build is
           # reproducible: bumping requires re-running parity tests against the
           # new SHA in a follow-up PR. Do not move this back to a moving ref.
-          ref: 21bc68f518c8ebc97fa8df9ada60ab6f6c7a3d86
+          ref: e37cb9ed605c2cd5c8ea6ad820a2c569e86c0f76
           persist-credentials: false
       - run: python3 -m pip install -r legalize-pipeline/requirements.txt
       - run: >

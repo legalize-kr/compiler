@@ -261,6 +261,12 @@ fn current_snapshot_preserves_future_history_and_matches_python_import() {
 
     // Replaying the published Rust history must give the new Rust current
     // tree without changing the already published bytes of revision 124.
+    // Only 125 was published before withdrawal. 126 exists on one runner.
+    fs::write(
+        cache.join("retired/126.xml"),
+        withdrawn.replace("125", "126"),
+    )
+    .unwrap();
     let check = Command::new(std::env::var("PYTHON").unwrap_or_else(|_| "python".into()))
         .args([
             "-c",
@@ -271,8 +277,9 @@ from admrules.weekend import build_candidate, git
 
 root = Path(sys.argv[1])
 before, after, candidate = (root / name for name in ("before-clone", "after-clone", "candidate"))
-report = build_candidate(before, candidate)
+report = build_candidate(before, candidate, listed={"124"})
 assert report["revisions"] == 3 and not report["new_serials"]
+assert report["unlisted_unpublished_serials"] == ["126"]
 assert git(candidate, "rev-parse", "HEAD^{tree}") == git(after, "rev-parse", "HEAD^{tree}")
 assert git(candidate, "rev-parse", "HEAD~1") == git(before, "rev-parse", "HEAD~1")
 assert git(candidate, "rev-parse", "HEAD~1") != git(after, "rev-parse", "HEAD~1")
