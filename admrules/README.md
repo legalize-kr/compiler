@@ -36,6 +36,10 @@ admrule-kr-compiler ../.cache/admrule -o ./another.git
 admrule-kr-compiler ../.cache/admrule --tree -o ./admrule-tree
 ```
 
+원본 XML은 그대로 보존합니다. `AdmRulService/별표/별표단위/별표제목` 전체가
+NUL 문자로만 채워진 CDATA일 때만 Python 수집기와 동일하게 빈 제목으로 읽습니다.
+다른 위치의 NUL이나 정상 문자와 섞인 NUL은 오류로 처리합니다.
+
 ## 발행 이력이 있는 저장소의 주말 재빌드
 
 기존 발령과 일련번호가 같은 XML이 정정되면 새 캐시만으로 만든 이력에서 발령 당시의 본문이 달라질 수 있습니다.

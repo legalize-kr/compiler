@@ -83,14 +83,40 @@ fn fixture_matches_python_pipeline_converter() {
     assert_eq!(actual_markdown, expected_markdown);
 }
 
+#[test]
+fn nul_title_preserves_raw_bytes_and_matches_python() {
+    let xml = SAMPLE_XML.replace("수수료", "\0\0\0");
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let output = temp.path().join("tree");
+    fs::create_dir(&cache).unwrap();
+    let file = cache.join("123.xml");
+    fs::write(&file, &xml).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_admrule-kr-compiler"))
+        .arg(&cache)
+        .arg("-o")
+        .arg(&output)
+        .arg("--tree")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (path, markdown) = python_reference(&xml);
+    assert_eq!(fs::read_to_string(&file).unwrap(), xml);
+    assert_eq!(fs::read_to_string(output.join(path)).unwrap(), markdown);
+    assert_eq!(
+        markdown,
+        python_reference(&SAMPLE_XML.replace("수수료", "")).1
+    );
+}
+
 fn python_reference(xml: &str) -> (String, String) {
     let pipeline = pipeline_dir().expect("legalize-pipeline checkout is required");
     let script = r#"
 import sys
-from xml.etree import ElementTree
+from admrules.detail_xml import parse_detail
 from admrules import converter
 xml = sys.stdin.read()
-root = ElementTree.fromstring(xml)
+root = parse_detail(xml)
 metadata = converter._metadata_from_xml(root)
 converter.reset_path_registry()
 print(converter.get_admrule_path(metadata))

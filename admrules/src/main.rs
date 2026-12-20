@@ -822,7 +822,46 @@ fn collect_source_attachments(node: &XmlNode, out: &mut Vec<Attachment>) {
     }
 }
 
+/// Mirror admrules.detail_xml. Only an entire NUL-only title CDATA is empty.
+/// Check the parsed location too, so comments and unrelated tags cannot match.
+fn parse_nul_titles(raw: &[u8]) -> Result<XmlNode> {
+    const MARKER: &str = "__admrule_null_title__";
+    let text = std::str::from_utf8(raw)?;
+    ensure!(
+        !text.contains(MARKER) && !text.contains("<!DOCTYPE"),
+        "ambiguous NUL in administrative rule XML"
+    );
+    let title = regex::Regex::new(r"<별표제목><!\[CDATA\[\x00+\]\]></별표제목>")?;
+    let count = title.find_iter(text).count();
+    let marked = title.replace_all(text, format!("<별표제목>{MARKER}</별표제목>"));
+    ensure!(count > 0 && !marked.contains('\0'), "unexpected NUL in XML");
+    let mut root = parse_xml_tree(marked.as_bytes())?;
+    let mut found = 0;
+    for node in root
+        .children
+        .iter_mut()
+        .filter(|n| n.name == "별표")
+        .flat_map(|n| &mut n.children)
+        .filter(|n| n.name == "별표단위")
+        .flat_map(|n| &mut n.children)
+        .filter(|n| n.name == "별표제목")
+    {
+        if node.text == MARKER && node.children.is_empty() {
+            node.text.clear();
+            found += 1;
+        }
+    }
+    ensure!(
+        root.name == "AdmRulService" && found == count,
+        "unexpected NUL outside an annex title"
+    );
+    Ok(root)
+}
+
 fn parse_xml_tree(raw: &[u8]) -> Result<XmlNode> {
+    if raw.contains(&0) {
+        return parse_nul_titles(raw);
+    }
     let mut reader = Reader::from_reader(raw);
     let mut stack: Vec<XmlNode> = Vec::new();
     let mut root = None;
@@ -1785,6 +1824,25 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn only_whole_nul_cdata_annex_titles_are_empty() {
+        let title = "<별표제목><![CDATA[\0\0]]></별표제목>";
+        let xml =
+            format!("<AdmRulService><별표><별표단위>{title}</별표단위></별표></AdmRulService>");
+        let root = parse_xml_tree(xml.as_bytes()).unwrap();
+        assert!(root.children[0].children[0].children[0].text.is_empty());
+        for invalid in [
+            xml.replace("\0\0", "text\0"),
+            xml.replace("별표단위", "조문"),
+            xml.replace("별표제목", "조문내용"),
+            xml.replace(title, "<별표제목>\0</별표제목>"),
+            xml.replace(title, &format!("<!--{title}-->")),
+            xml.replace("<별표>", "<ID>1\0</ID><별표>"),
+        ] {
+            assert!(parse_xml_tree(invalid.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn parses_and_renders_admrule() {
