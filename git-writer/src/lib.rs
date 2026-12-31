@@ -142,7 +142,7 @@ pub fn escape_accidental_markdown_links(text: &str) -> String {
         };
         let target_end = target_start + relative_target_end;
         let target = text[target_start..target_end].trim();
-        if target.contains('\n')
+        if text[target_start..target_end].contains('\n')
             || target.starts_with("http://")
             || target.starts_with("https://")
             || target.starts_with("mailto:")

@@ -310,13 +310,17 @@ fn decode_html_entities(text: &str) -> String {
 
 /// Inline whitespace normalization for 사건명 (frontmatter + H1 title).
 ///
-/// Converts `<br>` to a single space (keeps the name single-line), strips
+/// Converts HTML and embedded line breaks to spaces, strips
 /// remaining tags, decodes HTML entities, and collapses 3+ space/NBSP runs.
 pub fn normalize_case_name(text: &str) -> String {
     let with_spaces = br_re().replace_all(text, " ").into_owned();
     let stripped = html_tag_re().replace_all(&with_spaces, "").into_owned();
     let decoded = decode_html_entities(&stripped);
-    let spaced = multi_space_re().replace_all(&decoded, " ").into_owned();
+    static LINE_BREAK: OnceLock<Regex> = OnceLock::new();
+    let inline = LINE_BREAK
+        .get_or_init(|| Regex::new(r" *[\r\n][ \r\n]*").unwrap())
+        .replace_all(&decoded, " ");
+    let spaced = multi_space_re().replace_all(&inline, " ").into_owned();
     escape_accidental_markdown_links(spaced.trim())
 }
 
@@ -744,6 +748,25 @@ mod tests {
             html_to_markdown("[별표 3](생략)을 참조"),
             "\\[별표 3](생략)을 참조"
         );
+    }
+
+    #[test]
+    fn link_targets_stop_at_source_line_breaks() {
+        assert_eq!(
+            html_to_markdown("[별표 1](<br/> 현행 제9조 참조)"),
+            "[별표 1](\n 현행 제9조 참조)"
+        );
+    }
+
+    #[test]
+    fn case_name_is_one_line_without_flattening_xml_body() {
+        let mut detail = PrecedentDetail::default();
+        detail.metadata.case_name = "가&나 \n\n다\n라\r마".into();
+        detail.body.full_text = "가&나\n다\n라\r마".into();
+        let markdown = String::from_utf8(precedent_to_markdown(&detail).unwrap()).unwrap();
+        assert!(markdown.contains("\n사건명: 가&나 다 라 마\n"));
+        assert!(markdown.contains("\n# 가&나 다 라 마\n\n"));
+        assert!(markdown.contains("## 판례내용\n\n가&나\n다\n라\r마\n"));
     }
 
     #[test]

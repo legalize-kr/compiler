@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use quick_xml::Reader;
 use quick_xml::escape::unescape;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesRef, Event};
 
 /// Sentinel filled into the composite filename when 선고일자 is missing or invalid.
 ///
@@ -60,6 +60,44 @@ pub struct PrecedentDetail {
     pub body: PrecedentBody,
 }
 
+/// The streaming reader checks matching tags, but still emits EOF on a truncated response.
+#[derive(Default)]
+struct Document {
+    /// Number of elements still open.
+    depth: usize,
+    /// Whether a complete root has already been read.
+    closed: bool,
+}
+
+impl Document {
+    /// Reject partial or concatenated responses before returning parsed fields.
+    fn check(&mut self, event: &Event<'_>) -> Result<()> {
+        match event {
+            Event::Start(_) | Event::Empty(_) if self.closed => anyhow::bail!("multiple XML roots"),
+            Event::Start(_) => self.depth += 1,
+            Event::Empty(_) if self.depth == 0 => self.closed = true,
+            Event::End(_) => {
+                self.depth = self
+                    .depth
+                    .checked_sub(1)
+                    .context("unexpected XML closing tag")?;
+                self.closed = self.depth == 0;
+            }
+            Event::Eof if self.depth != 0 => anyhow::bail!("truncated XML document"),
+            Event::Text(text)
+                if self.depth == 0 && !text.as_ref().iter().all(u8::is_ascii_whitespace) =>
+            {
+                anyhow::bail!("text outside XML root")
+            }
+            Event::CData(_) | Event::GeneralRef(_) if self.depth == 0 => {
+                anyhow::bail!("content outside XML root")
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// Parses only the metadata fields needed for pass-1 ordering and path planning.
 ///
 /// Returns `Ok(None)` when the document is not a `PrecService` payload (for example,
@@ -73,22 +111,21 @@ pub fn parse_metadata_only(xml: &[u8], serial: &str) -> Result<Option<PrecedentM
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
 
-    let mut buf = Vec::new();
+    let mut document = Document::default();
     let mut capture_tag: Option<String> = None;
     let mut capture_text = String::new();
-    let mut root_seen = false;
     let mut metadata = PrecedentMetadata::default();
 
     loop {
-        match reader.read_event_into(&mut buf)? {
+        let event = reader.read_event()?;
+        document.check(&event)?;
+        match event {
             Event::Start(event) => {
                 let tag = decode_name(event.name().as_ref())?;
-                if !root_seen {
+                if document.depth == 1 {
                     if tag != "PrecService" {
                         return Ok(None);
                     }
-                    root_seen = true;
-                    buf.clear();
                     continue;
                 }
                 //
@@ -110,26 +147,22 @@ pub fn parse_metadata_only(xml: &[u8], serial: &str) -> Result<Option<PrecedentM
                     capture_tag = Some(tag);
                 }
             }
-            Event::Empty(event) => {
-                let tag = decode_name(event.name().as_ref())?;
-                if !root_seen {
-                    if tag != "PrecService" {
-                        return Ok(None);
-                    }
-                    return Ok(None);
-                }
-            }
+            Event::Empty(_) if document.closed => return Ok(None),
             Event::Text(text) if capture_tag.is_some() => {
-                capture_text.push_str(&decode_text(text.as_ref())?);
+                capture_text.push_str(&text.xml10_content()?);
             }
             Event::CData(text) if capture_tag.is_some() => {
-                capture_text.push_str(&String::from_utf8_lossy(text.as_ref()));
+                capture_text.push_str(&text.xml10_content()?);
+            }
+            Event::GeneralRef(reference) if capture_tag.is_some() => {
+                capture_text.push_str(&decode_reference(reference)?);
             }
             Event::End(event) => {
                 let tag = decode_name(event.name().as_ref())?;
                 if let Some(current) = &capture_tag
                     && current == &tag
                 {
+                    validate_xml_text(current, &capture_text)?;
                     match current.as_str() {
                         "판례정보일련번호" => metadata.serial = capture_text.clone(),
                         "사건번호" => metadata.case_no = capture_text.clone(),
@@ -148,12 +181,8 @@ pub fn parse_metadata_only(xml: &[u8], serial: &str) -> Result<Option<PrecedentM
             Event::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
 
-    if !root_seen {
-        return Ok(None);
-    }
     if metadata.serial.is_empty() {
         return Ok(None);
     }
@@ -171,19 +200,18 @@ pub fn parse_precedent_body(xml: &[u8]) -> Result<PrecedentBody> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
 
-    let mut buf = Vec::new();
+    let mut document = Document::default();
     let mut capture_tag: Option<String> = None;
     let mut capture_text = String::new();
     let mut body = PrecedentBody::default();
-    let mut root_seen = false;
 
     loop {
-        match reader.read_event_into(&mut buf)? {
+        let event = reader.read_event()?;
+        document.check(&event)?;
+        match event {
             Event::Start(event) => {
                 let tag = decode_name(event.name().as_ref())?;
-                if !root_seen {
-                    root_seen = true;
-                    buf.clear();
+                if document.depth == 1 {
                     continue;
                 }
                 let should_capture = matches!(
@@ -195,20 +223,21 @@ pub fn parse_precedent_body(xml: &[u8]) -> Result<PrecedentBody> {
                     capture_tag = Some(tag);
                 }
             }
-            Event::Empty(_) if !root_seen => {
-                root_seen = true;
-            }
             Event::Text(text) if capture_tag.is_some() => {
-                capture_text.push_str(&decode_text(text.as_ref())?);
+                capture_text.push_str(&text.xml10_content()?);
             }
             Event::CData(text) if capture_tag.is_some() => {
-                capture_text.push_str(&String::from_utf8_lossy(text.as_ref()));
+                capture_text.push_str(&text.xml10_content()?);
+            }
+            Event::GeneralRef(reference) if capture_tag.is_some() => {
+                capture_text.push_str(&decode_reference(reference)?);
             }
             Event::End(event) => {
                 let tag = decode_name(event.name().as_ref())?;
                 if let Some(current) = &capture_tag
                     && current == &tag
                 {
+                    validate_xml_text(current, &capture_text)?;
                     match current.as_str() {
                         "판시사항" => body.ruling_matters = capture_text.clone(),
                         "판결요지" => body.ruling_summary = capture_text.clone(),
@@ -223,7 +252,6 @@ pub fn parse_precedent_body(xml: &[u8]) -> Result<PrecedentBody> {
             Event::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
 
     Ok(body)
@@ -236,10 +264,20 @@ fn decode_name(name: &[u8]) -> Result<String> {
         .to_owned())
 }
 
-/// Decodes and unescapes one XML text node.
-fn decode_text(text: &[u8]) -> Result<String> {
-    let text = std::str::from_utf8(text).context("text node is not valid UTF-8")?;
-    Ok(unescape(text)?.into_owned())
+/// Validate XML 1.0 characters after decoding, including numeric references.
+fn validate_xml_text(field: &str, content: &str) -> Result<()> {
+    if let Some(c) = content.chars().find(|c| {
+        matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+    }) {
+        anyhow::bail!("invalid XML character U+{:04X} in {field}", c as u32);
+    }
+    Ok(())
+}
+
+/// Character references are separate events and bypass literal line ending normalization.
+fn decode_reference(reference: BytesRef<'_>) -> Result<String> {
+    let encoded = format!("&{};", reference.decode()?);
+    Ok(unescape(&encoded)?.into_owned())
 }
 
 /// Dangi era → Gregorian offset (CE = Dangi − 2333).
@@ -290,6 +328,58 @@ mod tests {
   <참조판례><![CDATA[참조판례 본문]]></참조판례>
   <판례내용><![CDATA[<p>판례내용 본문</p>]]></판례내용>
 </PrecService>"#;
+
+    #[test]
+    fn rejects_illegal_xml_characters_in_captured_fields() {
+        for field in ["a\u{1}b", "<![CDATA[a\u{1}b]]>", "a&#1;b", "a&#xFFFF;b"] {
+            let xml = format!(
+                "<PrecService><판례정보일련번호>1</판례정보일련번호><사건명>{field}</사건명><판례내용>{field}</판례내용></PrecService>"
+            );
+            assert!(parse_metadata_only(xml.as_bytes(), "1").is_err());
+            assert!(parse_precedent_body(xml.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_or_multiple_prec_service_documents() {
+        let valid = "<PrecService><판례정보일련번호>1</판례정보일련번호><판례내용>완료</판례내용></PrecService>";
+        for xml in [
+            valid.replace("</PrecService>", ""),
+            valid.replace("</판례내용></PrecService>", ""),
+            format!("{valid}{valid}"),
+            format!("{valid}garbage"),
+        ] {
+            assert!(parse_metadata_only(xml.as_bytes(), "1").is_err());
+            assert!(parse_precedent_body(xml.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn normalizes_xml_10_line_endings_in_text_and_cdata() {
+        let field = "a\r\nb\rc<![CDATA[d\r\ne\rf]]>g";
+        let xml = format!(
+            "<PrecService><판례정보일련번호>1</판례정보일련번호><사건명>{field}</사건명><판례내용>{field}</판례내용></PrecService>"
+        );
+        let metadata = parse_metadata_only(xml.as_bytes(), "1").unwrap().unwrap();
+        let body = parse_precedent_body(xml.as_bytes()).unwrap();
+        assert_eq!(metadata.case_name, "a\nb\ncd\ne\nfg");
+        assert_eq!(body.full_text, metadata.case_name);
+    }
+
+    #[test]
+    fn resolves_references_once_and_preserves_literal_cdata() {
+        let field = "a&amp;b&#13;&#xA;&lt;<![CDATA[&amp;]]>&gt;";
+        let xml = format!(
+            "<PrecService><판례정보일련번호>1</판례정보일련번호><사건명>{field}</사건명><판례내용>{field}</판례내용></PrecService>"
+        );
+        let metadata = parse_metadata_only(xml.as_bytes(), "1").unwrap().unwrap();
+        let body = parse_precedent_body(xml.as_bytes()).unwrap();
+        assert_eq!(metadata.case_name, "a&b\r\n<&amp;>");
+        assert_eq!(body.full_text, metadata.case_name);
+        let broken = xml.replace("&lt;", "&undefined;");
+        assert!(parse_metadata_only(broken.as_bytes(), "1").is_err());
+        assert!(parse_precedent_body(broken.as_bytes()).is_err());
+    }
 
     #[test]
     fn parses_metadata_for_prec_service_xml() {
