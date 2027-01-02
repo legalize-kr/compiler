@@ -421,10 +421,81 @@ fn historical_key_mismatch_preserves_outputs_like_python() {
     }
 }
 
+const RECOVERABLE: &str = "<LawService><자치법규기본정보><자치법규ID>101</자치법규ID>
+<자치법규일련번호>702</자치법규일련번호><지자체기관명>경상북도 경주시</지자체기관명>
+<자치법규명>경주시 예시 조례</자치법규명><자치법규종류>C0001</자치법규종류>
+<공포일자>20241227</공포일자><시행일자>20241227</시행일자>
+<담당부서명>시민봉사과&lt;/br&gt;테스트중</담당부서명><제개정정보>일부개정</제개정정보>
+</자치법규기본정보><조문><조><조문번호>000100</조문번호><조문여부>Y</조문여부>
+<조내용><![CDATA[제1조 앞</br>뒤]]></조내용></조></조문>
+<개정문><개정문내용><![CDATA[앞]]>
+<![CDATA[남겨야 할 내용]]>
+<![CDATA[]]></개정문내용></개정문></LawService>";
+
+#[test]
+fn recovered_ordinance_metadata_matches_python_without_editing_articles() {
+    let (path, expected) = python_reference(RECOVERABLE);
+    assert!(expected.contains("시민봉사과</br>테스트중"));
+    assert!(expected.contains("앞</br>뒤"));
+    let nul = RECOVERABLE.replace("내용]]>", "내용\0\0]]>");
+    let dept = RECOVERABLE.replace("&lt;/br&gt;", "</br>");
+    for xml in [
+        nul.replace("101", "<![CDATA[101]]>")
+            .replace("702", "70&#50;"),
+        nul.replace("내용\0\0]]>", "내용\0\0]]>&#32;"),
+        dept.replace("702", "<![CDATA[702]]>")
+            .replace("101", "1&#x30;1"),
+        dept.replace(
+            "<자치법규기본정보>",
+            "<!--<담당부서명>예시</담당부서명>--><자치법규기본정보>",
+        ),
+        nul,
+        dept,
+    ] {
+        assert_eq!(python_reference(&xml), (path.clone(), expected.clone()));
+        assert_modes(&xml, "702", &path, &expected);
+    }
+}
+
 #[test]
 fn invalid_documents_fail_like_python() {
     let pipeline = pipeline_dir().expect("legalize-pipeline checkout is required");
+    let nul = RECOVERABLE.replace("내용]]>", "내용\0\0]]>");
+    let dept = RECOVERABLE.replace("&lt;/br&gt;", "</br>");
     let cases = [
+        dept.replace("시민봉사과", "&#32;"),
+        dept.replace("테스트중", "&#9;"),
+        dept.replace(
+            "</LawService>",
+            "<!--<담당부서명>다른</br>이름</담당부서명>--></LawService>",
+        ),
+        nul.replace("101", "10<t/>1"),
+        nul.replace("702", "70&#65;"),
+        nul.replace("<![CDATA[남겨야 할 내용", "내용"),
+        nul.replace("702", "702</자치법규일련번호><자치법규일련번호>703"),
+        nul.replace(
+            "</자치법규기본정보>",
+            "</자치법규기본정보><자치법규기본정보/>",
+        ),
+        nul.replace("<조문>", "<자치법규ID>101</자치법규ID><조문>"),
+        nul.replace("제1조 앞</br>뒤", " "),
+        nul.replace("조내용", "다른본문"),
+        nul.replace("</조내용>", "<br/>본문</조내용>"),
+        nul.replace("앞</br>뒤", "앞\x05뒤"),
+        RECOVERABLE.replace("뒤]]>", "뒤\0\0]]>"),
+        RECOVERABLE.replace("내용]]>", "내용\0\0]]>남은 글"),
+        RECOVERABLE.replace("내용]]>", "내용\0]]>"),
+        RECOVERABLE.replace("내용]]>", "내\0\0용]]>"),
+        RECOVERABLE.replace("<개정문>", "<!-- <![CDATA[끝\0\0]]> --><개정문>"),
+        RECOVERABLE
+            .replace("&lt;/br&gt;", "</br>")
+            .replace("담당부서명", "다른항목"),
+        RECOVERABLE
+            .replace("&lt;/br&gt;", "</br>")
+            .replace("자치법규기본정보", "다른위치"),
+        RECOVERABLE
+            .replace("&lt;/br&gt;", "</br>")
+            .replace("702", ""),
         SAMPLE_XML.replace("</자치법규>", ""),
         format!("{}<unfinished>", SAMPLE_XML.replace("</자치법규>", "")),
         format!("{SAMPLE_XML}<extra/>"),
@@ -491,6 +562,10 @@ fn source_defects_match_python_in_all_modes() {
 fn assert_source_preservation(xml: &str, serial: &str) {
     let (path, expected) = python_reference(xml);
     assert!(expected.contains("원문오류:"));
+    assert_modes(xml, serial, &path, &expected);
+}
+
+fn assert_modes(xml: &str, serial: &str, path: &str, expected: &str) {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     fs::create_dir(&cache).unwrap();
@@ -515,7 +590,7 @@ fn assert_source_preservation(xml: &str, serial: &str) {
             continue;
         }
         let actual = if mode == Some("--tree") {
-            fs::read_to_string(output.join(&path)).unwrap()
+            fs::read_to_string(output.join(path)).unwrap()
         } else {
             let blob = Command::new("git")
                 .arg("--git-dir")

@@ -516,12 +516,35 @@ fn read_xml_files(cache_dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// Parse a cached XML document.
 fn parse_ordinance(raw: &[u8], fallback_id: &str) -> Result<Ordinance> {
-    let fields = tag_texts(raw)?;
+    let repaired;
+    let (raw, fields, recovered) = match tag_texts(raw) {
+        Ok(fields) => (raw, fields, false),
+        Err(error) => {
+            repaired = recover_metadata(raw).context(error)?;
+            let bytes = repaired.as_bytes();
+            (bytes, tag_texts(bytes)?, true)
+        }
+    };
     let id = first(&fields, &["자치법규ID"])
         .unwrap_or(fallback_id)
         .to_string();
     let attachments = collect_attachments(raw)?;
     let articles = collect_articles(raw)?;
+    if recovered {
+        // Validate the decoded values. A digit can also be a character
+        // reference or inside CDATA, as in a well-formed source document.
+        for key in ["자치법규ID", "자치법규일련번호"] {
+            anyhow::ensure!(
+                first(&fields, &[key]).is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())),
+                "invalid ordinance identity"
+            );
+        }
+        anyhow::ensure!(
+            first(&fields, &["제개정정보"]) == Some("폐지")
+                || articles.iter().any(|a| !a.content.trim().is_empty()),
+            "no usable articles in recovered XML"
+        );
+    }
     let source_errors = article_errors(&articles);
     let source_fields = if source_errors.is_empty() {
         Vec::new()
@@ -553,8 +576,128 @@ fn parse_ordinance(raw: &[u8], fallback_id: &str) -> Result<Ordinance> {
     })
 }
 
+/// Mirror ordinances.detail_xml. A temporary child proves the location of
+/// the defect, including when the same literal occurs in an article CDATA.
+fn recover_metadata(raw: &[u8]) -> Result<String> {
+    const MARKER: &str = "<_ordinance_xml_defect/>";
+    const INFO: &str = "자치법규기본정보";
+    let text = std::str::from_utf8(raw)?;
+    anyhow::ensure!(
+        !text.contains("_ordinance_xml_defect") && !text.contains("<!DOCTYPE"),
+        "ambiguous XML defect"
+    );
+    let (marked, target, literal) = if text.contains('\0') {
+        anyhow::ensure!(
+            text.matches('\0').count() == 2 && text.contains("\0\0]]>"),
+            "unexpected NUL"
+        );
+        (
+            text.replace("\0\0]]>", &format!("]]>{MARKER}")),
+            ["LawService", "개정문", "개정문내용"],
+            "",
+        )
+    } else {
+        // Find exactly one field-shaped match, then prove its actual XML
+        // location below. A matching comment cannot justify a second edit.
+        let mut matches = text.match_indices("<담당부서명>").filter_map(|(pos, tag)| {
+            let start = pos + tag.len();
+            let value = &text[start..];
+            let left = value.find(['<', '>'])?;
+            let tail = value[left..].strip_prefix("</br>")?;
+            let right = tail.find(['<', '>'])?;
+            (left > 0 && right > 0 && tail[right..].starts_with("</담당부서명>"))
+                .then_some(start + left)
+        });
+        let pos = matches.next().context("missing department break")?;
+        anyhow::ensure!(matches.next().is_none(), "ambiguous department break");
+        let mut marked = text.to_owned();
+        marked.replace_range(pos..pos + "</br>".len(), MARKER);
+        (marked, ["LawService", INFO, "담당부서명"], "&lt;/br&gt;")
+    };
+    let mut reader = Reader::from_str(&marked);
+    let mut path = Vec::<String>::new();
+    let mut fields = 0;
+    let mut info = 0;
+    let mut cdata = false;
+    let mut ids = [false; 2];
+    let mut content = [false; 2];
+    let mut index = 0;
+    loop {
+        let event = reader.read_event()?;
+        let previous_cdata = cdata;
+        cdata = matches!(event, Event::CData(_));
+        match &event {
+            Event::Empty(e) if path == target => {
+                anyhow::ensure!(
+                    e.name().as_ref() == b"_ordinance_xml_defect"
+                        && (!literal.is_empty() || previous_cdata),
+                    "unverified field boundary"
+                );
+                index = 1;
+            }
+            Event::Start(e) | Event::Empty(e) => {
+                let empty = matches!(event, Event::Empty(_));
+                let name = std::str::from_utf8(e.name().as_ref())?.to_string();
+                anyhow::ensure!(
+                    path != target
+                        && !matches!(
+                            path.last().map(String::as_str),
+                            Some("조문내용" | "조내용" | "자치법규ID" | "자치법규일련번호")
+                        ),
+                    "unexpected child in text field"
+                );
+                if let Some(i) = ["자치법규ID", "자치법규일련번호"]
+                    .iter()
+                    .position(|k| *k == name)
+                {
+                    anyhow::ensure!(
+                        !empty && !ids[i] && path == ["LawService", INFO],
+                        "ambiguous ordinance identity"
+                    );
+                    ids[i] = true;
+                }
+                path.push(name);
+                if path == target {
+                    fields += 1;
+                }
+                if path == ["LawService", INFO] {
+                    info += 1;
+                }
+                if empty {
+                    path.pop();
+                }
+            }
+            Event::Text(e) if path == target => content[index] |= !e.decode()?.trim().is_empty(),
+            Event::CData(e) if path == target => content[index] |= !e.decode()?.trim().is_empty(),
+            Event::GeneralRef(e) if path == target => {
+                let encoded = format!("&{};", e.decode()?);
+                content[index] |= !quick_xml::escape::unescape(&encoded)?.trim().is_empty();
+            }
+            Event::End(_) => {
+                path.pop();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    anyhow::ensure!(
+        ids == [true, true]
+            && info == 1
+            && fields == 1
+            && index == 1
+            && content == [true, !literal.is_empty()],
+        "unverified ordinance XML defect"
+    );
+    Ok(marked.replace(MARKER, literal))
+}
+
 /// Extract text values by tag.
 fn tag_texts(raw: &[u8]) -> Result<BTreeMap<String, Vec<String>>> {
+    anyhow::ensure!(
+        !raw.iter()
+            .any(|&b| b < b' ' && !matches!(b, b'\t' | b'\n' | b'\r')),
+        "invalid control byte in ordinance XML"
+    );
     let mut reader = Reader::from_reader(raw);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<(String, String)> = Vec::new();
